@@ -23,6 +23,9 @@ set(SPDLOG_BUILD_BENCH OFF CACHE BOOL "Build spdlog benchmarks" FORCE)
 
 FetchContent_MakeAvailable(spdlog)
 
+# wsl 跨盘写 /mnt/x/... 性能暴跌100x~200x
+option(RELAUNCH_ENABLE_WSL_TMP_LOGDIR "强制用/tmp存日志（跨盘WSL性能优化）" OFF)
+
 # 自动收集当前目录下所有 .cpp 文件
 file(GLOB DEMO_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp"
@@ -30,3 +33,6 @@ file(GLOB DEMO_SOURCES CONFIGURE_DEPENDS
 
 add_executable(demo ${DEMO_SOURCES})
 target_link_libraries(demo PRIVATE spdlog::spdlog_header_only)
+if(RELAUNCH_ENABLE_WSL_TMP_LOGDIR)
+    target_compile_definitions(demo PRIVATE RELAUNCH_ENABLE_WSL_TMP_LOGDIR)
+endif()

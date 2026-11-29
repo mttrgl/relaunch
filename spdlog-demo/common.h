@@ -18,8 +18,11 @@ void check_spdlog_version() {
 }
 
 std::string make_spdlog_path(const std::string &name) {
-  return {"/tmp/spdlogs/" + name}; // wsl 跨盘写 /mnt/d/... 性能暴跌100x~200x
+#ifdef RELAUNCH_ENABLE_WSL_TMP_LOGDIR
+  return {"/tmp/spdlogs/" + name};
+#else
   auto exe_path = std::filesystem::canonical("/proc/self/exe");
   auto log_path = exe_path.parent_path() / "logs/" / name;
   return log_path.string();
+#endif
 }

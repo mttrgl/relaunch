@@ -6,6 +6,7 @@
 #include <spdlog/spdlog.h>
 
 #include <ranges>
+#include <sstream>
 #include <thread>
 #include <vector>
 
@@ -24,7 +25,7 @@ static void benchmark_single_thread() {
   //   auto logger = std::make_shared<spdlog::logger>("bench_st", fs);
 
   auto start = steady_clock::now();
-  for (auto i : std::views::iota(0, num_logs) | std::views::take(num_logs)) {
+  for (auto i : std::views::iota(0, num_logs)) {
     logger->info("single thread logger: message number {}", i);
   }
   auto end = steady_clock::now();
@@ -51,13 +52,13 @@ static void benchmark_multi_thread() {
   threads.reserve(num_threads);
 
   auto start = steady_clock::now();
-  for (auto i : std::views::iota(0, num_threads) | std::views::take(num_threads)) {
+  for (auto i : std::views::iota(0, num_threads)) {
     threads.emplace_back([i, logger, num_logs]() {
       std::ostringstream oss;
       auto thread_id = std::this_thread::get_id();
       oss << thread_id;
       auto thread_id_str = oss.str();
-      for (auto j : std::views::iota(0, num_logs) | std::views::take(num_logs)) {
+      for (auto j : std::views::iota(0, num_logs)) {
         logger->info("multi thread logger: message number {} from thread number {}", j, thread_id_str);
       }
     });

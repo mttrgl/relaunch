@@ -27,15 +27,19 @@ case "${1:-}" in
         exit 0 ;;
     help|--help|-h)
         cat <<EOF
-用法: $0 <release|debug|reset|clean|help>
+用法: $0 <release|debug|reset|clean|help> [--wsl-tmp]
 
-  release   Release 构建（-O3 -DNDEBUG）
-  debug     Debug 构建（-g -O0）
-  reset     重置 CMake 缓存，保留 _deps 源码
-  clean     彻底删除 build 目录
-  help      显示本帮助
+  release     Release 构建（-O3 -DNDEBUG）
+  debug       Debug 构建（-g -O0）
+  --wsl-tmp   WSL跨盘场景下开/tmp日志优化（仅配合 release/debug 用）
+  reset       重置 CMake 缓存，保留 _deps 源码
+  clean       彻底删除 build 目录
+  help        显示本帮助
 
 使用单一 build/ 目录，切换 debug/release 时自动重配。
+示例:
+  $0 debug                   # 默认：日志写 exe同级/logs/
+  $0 debug --wsl-tmp         # 跨盘WSL：日志写 /tmp/spdlogs/
 EOF
         exit 0 ;;
     release|rel)
@@ -44,11 +48,25 @@ EOF
         CMAKE_TYPE="Debug" ;;
     "")
         echo "错误: 必须指定 release 或 debug" >&2
-        echo "用法: $0 <release|debug|reset|clean|help>" >&2
+        echo "用法: $0 <release|debug|reset|clean|help> [--wsl-tmp]" >&2
         exit 1 ;;
     *)
         echo "未知参数: $1" >&2
-        echo "用法: $0 <release|debug|reset|clean|help>" >&2
+        echo "用法: $0 <release|debug|reset|clean|help> [--wsl-tmp]" >&2
+        exit 1 ;;
+esac
+
+# === 第2个可选参数：--wsl-tmp ===
+EXTRA_CMAKE_FLAGS=""
+case "${2:-}" in
+    --wsl-tmp|-tmp)
+        EXTRA_CMAKE_FLAGS="-DRELAUNCH_ENABLE_WSL_TMP_LOGDIR=ON"
+        echo "已开启 WSL /tmp 日志优化"
+        ;;
+    "") ;;
+    *)
+        echo "未知可选参数: $2" >&2
+        echo "用法: $0 <release|debug|reset|clean|help> [--wsl-tmp]" >&2
         exit 1 ;;
 esac
 
@@ -69,7 +87,8 @@ if [ ! -f CMakeCache.txt ]; then
     echo "Configure: $CMAKE_TYPE"
     cmake .. \
         -DCMAKE_BUILD_TYPE="$CMAKE_TYPE" \
-        -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+        -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+        $EXTRA_CMAKE_FLAGS
 fi
 
 echo "Build: $CMAKE_TYPE"
