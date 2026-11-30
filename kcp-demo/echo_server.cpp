@@ -14,8 +14,6 @@ EchoServer::EchoServer(uint16_t port) : m_LastTickMs(kcpNowMs()) {
   m_Socket.SetNonBlocking();
   m_Socket.SetRcvBuf();
 
-  m_Sessions.reserve(8192);
-
   for (int i = 0; i < MaxBatch; ++i) {
     m_Iovecs[i].iov_base = m_BatchData[i].data();
     m_Iovecs[i].iov_len = m_BatchData[i].size();
@@ -62,8 +60,8 @@ void EchoServer::Run() {
 }
 
 void EchoServer::OnTimerTick() {
-  for (auto &kv : m_Sessions) {
-    kv.second->Update(m_CurrentMs);
+  for (auto &sess : m_Sessions.values()) {
+    sess->Update(m_CurrentMs);
   }
   CleanupTimeout();
 
@@ -119,12 +117,8 @@ Session *EchoServer::FindOrCreateSession(const struct sockaddr_in &remote) {
 }
 
 void EchoServer::CleanupTimeout() {
-  for (auto it = m_Sessions.begin(); it != m_Sessions.end();) {
-    auto idle = static_cast<IUINT32>(m_CurrentMs - it->second->LastNetRecvMs());
-    if (idle > SessionTimeoutMs) {
-      it = m_Sessions.erase(it);
-    } else {
-      ++it;
-    }
-  }
+  std::erase_if(m_Sessions, [this](const auto &kv) {
+    auto idle = static_cast<IUINT32>(m_CurrentMs - kv.second->LastNetRecvMs());
+    return idle > SessionTimeoutMs;
+  });
 }

@@ -1,5 +1,6 @@
 #include "echo_client.h"
 
+#include <charconv>
 #include <print>
 
 namespace {
@@ -12,11 +13,18 @@ namespace {
 void ParseAddr(const std::string &addr, std::string &host, uint16_t &port) {
   auto colon = addr.find(':');
   if (colon == std::string::npos) {
-    std::fprintf(stderr, "bad addr: %s\n", addr.c_str());
+    std::println(stderr, "bad addr: {}", addr);
     std::exit(1);
   }
   host = addr.substr(0, colon);
-  port = static_cast<uint16_t>(std::atoi(addr.substr(colon + 1).c_str()));
+  auto portStr = std::string_view(addr).substr(colon + 1);
+  int portVal = 0;
+  auto [ptr, ec] = std::from_chars(portStr.data(), portStr.data() + portStr.size(), portVal);
+  if (ec != std::errc{} || ptr != portStr.data() + portStr.size() || portVal > 65535) {
+    std::println(stderr, "bad port in addr: {}", addr);
+    std::exit(1);
+  }
+  port = static_cast<uint16_t>(portVal);
 }
 } // namespace
 

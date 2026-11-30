@@ -1,6 +1,7 @@
 #include "connection.h"
 
 #include <arpa/inet.h>
+#include <print>
 
 Connection::Connection(UdpSocket *socket, const std::string &host, uint16_t port)
     : m_Session(
@@ -10,7 +11,7 @@ Connection::Connection(UdpSocket *socket, const std::string &host, uint16_t port
             addr.sin_family = AF_INET;
             addr.sin_port = htons(port);
             if (inet_pton(AF_INET, host.c_str(), &addr.sin_addr) <= 0) {
-              std::fprintf(stderr, "bad host: %s\n", host.c_str());
+              std::println(stderr, "bad host: {}", host);
               std::exit(1);
             }
             return addr;

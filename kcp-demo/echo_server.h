@@ -1,12 +1,11 @@
 #pragma once
 
 #include <array>
-#include <unordered_map>
+#include <flat_map>
 
 #include "common.h"
 #include "session.h"
 
-// key = ip:port 拼接成一个 64bit 整数（ip<<32 | port），作为哈希表 key
 struct RemoteKey {
   uint32_t ip;
   uint16_t port;
@@ -14,17 +13,16 @@ struct RemoteKey {
   static RemoteKey From(const struct sockaddr_in &addr) { return {addr.sin_addr.s_addr, addr.sin_port}; }
 
   bool operator==(const RemoteKey &o) const { return ip == o.ip && port == o.port; }
-};
-
-struct RemoteKeyHash {
-  size_t operator()(const RemoteKey &k) const noexcept {
-    return std::hash<uint64_t>{}((uint64_t(k.ip) << 16) | k.port);
+  bool operator<(const RemoteKey &o) const {
+    if (ip != o.ip)
+      return ip < o.ip;
+    return port < o.port;
   }
 };
 
 // KCP echo 服务器
 // select 等待 UDP 可读 + 定时 tick（100ms 更新所有 session）
-// 使用 recvmmsg 批量收包、unordered_map O(1) 查 session，单端口支撑 5000+ 并发
+// 使用 recvmmsg 批量收包、flat_map O(log n) 查 session，单端口支撑 5000+ 并发
 class EchoServer {
 public:
   explicit EchoServer(uint16_t port);
@@ -43,7 +41,7 @@ private:
   Session *FindOrCreateSession(const struct sockaddr_in &remote);
 
   UdpSocket m_Socket;
-  std::unordered_map<RemoteKey, std::unique_ptr<Session>, RemoteKeyHash> m_Sessions;
+  std::flat_map<RemoteKey, std::unique_ptr<Session>> m_Sessions;
 
   IUINT32 m_CurrentMs = 0;
   IUINT32 m_LastTickMs = 0;
