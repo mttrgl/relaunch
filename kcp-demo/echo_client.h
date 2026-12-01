@@ -1,28 +1,24 @@
 #pragma once
 
+#include "endpoint.h"
+#include "session.h"
+
 #include <string>
 
-#include "common.h"
-#include "connection.h"
-
-// KCP echo 客户端：每隔 1s 发一条字符串，收到 echo 就打印
 class EchoClient {
 public:
-  explicit EchoClient(const std::string &serverAddr);
+  explicit EchoClient(const Endpoint& remote);
   ~EchoClient() = default;
 
-  EchoClient(const EchoClient &) = delete;
-  EchoClient &operator=(const EchoClient &) = delete;
+  EchoClient(const EchoClient&) = delete;
+  EchoClient& operator=(const EchoClient&) = delete;
 
-  void Run();
+  auto Init() -> bool;
+  auto Start() -> bool;
+  auto Stop() -> void;
 
 private:
-  UdpSocket m_Socket;
-  Connection m_Connection;
+  auto Run() -> void;
 
-  IUINT32 m_LastSendMs = 0;
-  IUINT32 m_LastUpdateMs = 0;
-  int m_SeqNum = 0;
-
-  char m_NetBuf[2048]{};
+  Session m_Session;
 };

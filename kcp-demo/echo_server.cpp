@@ -1,124 +1,197 @@
 #include "echo_server.h"
+#include "common.h"
+
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include <cerrno>
 #include <print>
 
-namespace {
-constexpr int SessionTimeoutMs = 10000;
-constexpr int UpdateIntervalMs = 100;
-} // namespace
-
-EchoServer::EchoServer(uint16_t port) : m_LastTickMs(kcpNowMs()) {
-  m_Socket.SetReuseAddr();
-  m_Socket.Bind(port);
-  m_Socket.SetNonBlocking();
-  m_Socket.SetRcvBuf();
-
-  for (int i = 0; i < MaxBatch; ++i) {
-    m_Iovecs[i].iov_base = m_BatchData[i].data();
-    m_Iovecs[i].iov_len = m_BatchData[i].size();
-    m_Msgs[i].msg_hdr.msg_name = &m_Remotes[i];
-    m_Msgs[i].msg_hdr.msg_namelen = sizeof(struct sockaddr_in);
-    m_Msgs[i].msg_hdr.msg_iov = &m_Iovecs[i];
-    m_Msgs[i].msg_hdr.msg_iovlen = 1;
-    m_Msgs[i].msg_hdr.msg_control = nullptr;
-    m_Msgs[i].msg_hdr.msg_controllen = 0;
-  }
-
-  std::println("[echo_server] ready on port {}, sessions reserved=8192", port);
+auto make_peer_key(const sockaddr_in& peer) -> EchoServer::PeerKey {
+  uint32_t ip = ntohl(peer.sin_addr.s_addr);
+  uint16_t port = ntohs(peer.sin_port);
+  return (static_cast<uint64_t>(ip) << 16) | port;
 }
 
-void EchoServer::Run() {
-  while (true) {
-    m_CurrentMs = kcpNowMs();
+EchoServer::EchoServer(const Endpoint& endpoint) : m_Endpoint(endpoint) {}
 
-    auto elapsed = static_cast<IUINT32>(m_CurrentMs - m_LastTickMs);
-    auto waitMs = (elapsed >= UpdateIntervalMs) ? 0 : (UpdateIntervalMs - elapsed);
+EchoServer::~EchoServer() {
+  if (m_Fd >= 0) {
+    ::close(m_Fd);
+  }
+}
 
-    fd_set fds;
-    FD_ZERO(&fds);
-    FD_SET(m_Socket.GetFd(), &fds);
-    struct timeval tv{static_cast<time_t>(waitMs / 1000), static_cast<suseconds_t>((waitMs % 1000) * 1000)};
+auto EchoServer::Init() -> bool {
+  m_Fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+  if (m_Fd < 0) {
+    std::println("[echo_server] socket failed: {}", errno);
+    return false;
+  }
 
-    int r = ::select(m_Socket.GetFd() + 1, &fds, nullptr, nullptr, &tv);
-    if (r < 0) {
-      if (errno == EINTR)
+  int opt = 1;
+  auto ret = ::setsockopt(m_Fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+  if (ret < 0) {
+    std::println("[echo_server] setsockopt(SO_REUSEADDR) failed: {}", errno);
+    return false;
+  }
+
+  ret = ::setsockopt(m_Fd, SOL_SOCKET, SO_REUSEPORT, &opt, sizeof(opt));
+  if (ret < 0 && errno != EPERM) {
+    std::println("[echo_server] setsockopt(SO_REUSEPORT) failed: {}", errno);
+  }
+
+  constexpr int RecvBufSize = 4 * 1024 * 1024;
+  constexpr int SendBufSize = 4 * 1024 * 1024;
+  ret = ::setsockopt(m_Fd, SOL_SOCKET, SO_RCVBUF, &RecvBufSize, sizeof(RecvBufSize));
+  if (ret < 0) {
+    std::println("[echo_server] setsockopt(SO_RCVBUF) failed: {}", errno);
+    return false;
+  }
+  ret = ::setsockopt(m_Fd, SOL_SOCKET, SO_SNDBUF, &SendBufSize, sizeof(SendBufSize));
+  if (ret < 0) {
+    std::println("[echo_server] setsockopt(SO_SNDBUF) failed: {}", errno);
+    return false;
+  }
+
+  sockaddr_in listenAddr{};
+  listenAddr.sin_family = AF_INET;
+  listenAddr.sin_port = htons(m_Endpoint.port);
+  ret = ::inet_pton(AF_INET, m_Endpoint.ip.c_str(), &listenAddr.sin_addr);
+  if (ret <= 0) {
+    std::println("[echo_server] inet_pton failed: {}", errno);
+    return false;
+  }
+
+  ret = ::bind(m_Fd, (sockaddr*)&listenAddr, sizeof(listenAddr));
+  if (ret < 0) {
+    std::println("[echo_server] bind failed: {}", errno);
+    return false;
+  }
+
+  auto flags = ::fcntl(m_Fd, F_GETFL, 0);
+  if (flags < 0) {
+    std::println("[echo_server] fcntl(F_GETFL) failed: {}", errno);
+    return false;
+  }
+  ret = ::fcntl(m_Fd, F_SETFL, flags | O_NONBLOCK);
+  if (ret < 0) {
+    std::println("[echo_server] fcntl(F_SETFL) failed: {}", errno);
+    return false;
+  }
+
+  std::println("[echo_server] listening on {}:{}", m_Endpoint.ip, m_Endpoint.port);
+  return true;
+}
+
+auto EchoServer::Start() -> bool {
+  if (!m_Running.test_and_set()) {
+    return false;
+  }
+
+  m_NetThread = std::jthread([this]() {
+    std::println("[echo_server] network thread started");
+    Loop();
+  });
+  return true;
+}
+
+auto EchoServer::Stop() -> void {
+  m_Running.clear();
+  if (m_NetThread.joinable()) {
+    m_NetThread.join();
+  }
+}
+
+auto EchoServer::Echo() -> void {
+  std::println("[echo_server] echoing...");
+  while (m_Running.test()) {
+    auto now = kcp_now_ms();
+    UpdateSessions(now);
+    CleanupTimeout(now);
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+}
+
+auto EchoServer::Loop() -> void {
+  constexpr int PollTimeoutMs = 10;
+
+  char echoBuf[2048];
+  pollfd pfd{m_Fd, POLLIN, 0};
+
+  while (m_Running.test()) {
+    auto ret = ::poll(&pfd, 1, PollTimeoutMs);
+    if (ret < 0) {
+      if (errno == EINTR) {
         continue;
-      std::perror("select");
-      continue;
-    }
-
-    if (r > 0 && FD_ISSET(m_Socket.GetFd(), &fds)) {
-      OnUdpRead();
-    }
-
-    if (static_cast<IUINT32>(kcpNowMs() - m_LastTickMs) >= UpdateIntervalMs) {
-      OnTimerTick();
-      m_LastTickMs = kcpNowMs();
-    }
-  }
-}
-
-void EchoServer::OnTimerTick() {
-  for (auto &sess : m_Sessions.values()) {
-    sess->Update(m_CurrentMs);
-  }
-  CleanupTimeout();
-
-  static IUINT32 last_report = 0;
-  if (static_cast<IUINT32>(m_CurrentMs - last_report) >= 1000) {
-    std::println("[echo_server] active sessions: {}", m_Sessions.size());
-    last_report = m_CurrentMs;
-  }
-}
-
-void EchoServer::OnUdpRead() {
-  while (true) {
-    int n = ::recvmmsg(m_Socket.GetFd(), m_Msgs, MaxBatch, 0, nullptr);
-    if (n < 0) {
-      if (errno == EAGAIN || errno == EWOULDBLOCK)
-        break;
-      if (errno == EINTR)
-        continue;
-      std::perror("recvmmsg");
+      }
+      std::println("[echo_server] poll failed: {}", errno);
       break;
     }
-    if (n == 0)
-      break;
 
-    for (int i = 0; i < n; ++i) {
-      auto recvLen = m_Msgs[i].msg_len;
-      auto &remote = m_Remotes[i];
-
-      auto *session = FindOrCreateSession(remote);
-      session->Input(m_BatchData[i].data(), recvLen);
-
+    auto currentMs = kcp_now_ms();
+    if (pfd.revents & POLLIN) {
       while (true) {
-        char payload[2048];
-        int got = session->Recv(payload, sizeof(payload));
-        if (got <= 0)
+        sockaddr_in peer{};
+        socklen_t peerLen = sizeof(peer);
+        auto n = ::recvfrom(m_Fd, echoBuf, sizeof(echoBuf), 0, (sockaddr*)&peer, &peerLen);
+        if (n < 0) {
+          if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+            continue;
+          }
+          std::println("[echo_server] recvfrom failed: {}", errno);
           break;
-        session->Send(payload, static_cast<size_t>(got));
+        }
+        if (n == 0) {
+          std::println("[echo_server] recvfrom 0 bytes");
+          continue;
+        }
+
+        auto session = GetSession(m_Fd, peer);
+        if (session == nullptr) {
+          continue;
+        }
+
+        session->Input(echoBuf, static_cast<long>(n));
       }
     }
+
+    UpdateSessions(currentMs);
+    CleanupTimeout(currentMs);
   }
 }
 
-Session *EchoServer::FindOrCreateSession(const struct sockaddr_in &remote) {
-  auto key = RemoteKey::From(remote);
+auto EchoServer::GetSession(int socketFd, const sockaddr_in& peer) -> std::shared_ptr<Session> {
+  auto key = make_peer_key(peer);
   auto it = m_Sessions.find(key);
-  if (it != m_Sessions.end())
-    return it->second.get();
+  if (it != m_Sessions.end()) {
+    return it->second;
+  }
 
-  auto sess = std::make_unique<Session>(&m_Socket, remote, /*conv=*/0);
-  auto *raw = sess.get();
-  m_Sessions.emplace(key, std::move(sess));
-  return raw;
+  auto session = std::make_shared<Session>();
+  if (!session->Init(socketFd, peer)) {
+    std::println("[echo_server] failed to create session for {}:{}", ntohl(peer.sin_addr.s_addr), ntohs(peer.sin_port));
+    return nullptr;
+  }
+  m_Sessions.emplace(key, session);
+  return session;
 }
 
-void EchoServer::CleanupTimeout() {
-  std::erase_if(m_Sessions, [this](const auto &kv) {
-    auto idle = static_cast<IUINT32>(m_CurrentMs - kv.second->LastNetRecvMs());
-    return idle > SessionTimeoutMs;
+auto EchoServer::UpdateSessions(IUINT32 nowMs) -> void {
+  for (auto&& [key, session] : m_Sessions) {
+    session->Update(nowMs);
+  }
+}
+
+auto EchoServer::CleanupTimeout(IUINT32 nowMs) -> void {
+  std::erase_if(m_Sessions, [this, nowMs](const auto& kv) {
+    if (!kv.second->Timeout(nowMs)) {
+      return false;
+    }
+    std::println("[echo_server] session{} timeout, removed. total: {}", kv.first, m_Sessions.size() - 1);
+    return true;
   });
 }

@@ -1,0 +1,42 @@
+#pragma once
+
+#include <expected>
+#include <print>
+#include <ranges>
+#include <string_view>
+
+struct Endpoint {
+  std::string ip;
+  uint16_t port;
+};
+
+enum class EndpointResult { Success, InvalidAddr, InvalidIp, InvalidPort };
+
+static auto parse_ip_addr(std::string_view addr) -> std::expected<Endpoint, EndpointResult> {
+  auto pos = addr.find(':');
+  if (pos == std::string_view::npos) {
+    std::println(stderr, "invalid addr: {}", addr);
+    return std::unexpected(EndpointResult::InvalidAddr);
+  }
+
+  auto ip = addr.substr(0, pos);
+  auto ip_view = ip | std::views::split('.');
+  if (std::ranges::distance(ip_view) != 4) {
+    std::println(stderr, "invalid ip: {}", ip);
+    return std::unexpected(EndpointResult::InvalidIp);
+  }
+  for (auto&& part : ip_view) {
+    auto dot = uint8_t{0};
+    auto [ptr, ec] = std::from_chars(part.data(), part.data() + part.size(), dot);
+    if (ec != std::errc{} || ptr != part.data() + part.size()) {
+      return std::unexpected(EndpointResult::InvalidIp);
+    }
+  }
+
+  auto port = uint16_t{0};
+  auto [ptr, ec] = std::from_chars(addr.data() + pos + 1, addr.data() + addr.size(), port);
+  if (ec != std::errc{} || ptr != addr.data() + addr.size()) {
+    return std::unexpected(EndpointResult::InvalidPort);
+  }
+  return Endpoint(ip.data(), port);
+}
