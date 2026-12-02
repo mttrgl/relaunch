@@ -1,4 +1,5 @@
 cmake_minimum_required(VERSION 3.16.0)
+cmake_policy(SET CMP0169 OLD)
 project(kcp-demo)
 
 set(CMAKE_CXX_STANDARD 23)
