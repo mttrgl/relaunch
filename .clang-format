@@ -9,6 +9,8 @@ IndentWidth: 4
 UseTab: Never
 TabWidth: 4
 
+AccessModifierOffset: -4
+
 SpaceBeforeParens: Never
 
 AllowShortLambdasOnASingleLine: None
@@ -19,4 +21,3 @@ AllowShortBlocksOnASingleLine: Never
 AllowShortFunctionsOnASingleLine: None
 AllowShortIfStatementsOnASingleLine: Never
 AllowShortLoopsOnASingleLine: false
-
