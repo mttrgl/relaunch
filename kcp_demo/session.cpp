@@ -3,16 +3,6 @@
 
 #include <unistd.h>
 
-auto kcp_now_ms() -> IUINT32 {
-    using std::chrono::duration;
-    using std::chrono::duration_cast;
-    using std::chrono::milliseconds;
-    using std::chrono::steady_clock;
-
-    auto now = duration_cast<milliseconds>(steady_clock::now().time_since_epoch());
-    return static_cast<IUINT32>(now.count());
-}
-
 int kcp_output(const char* buf, int len, ikcpcb* kcp, void* user) {
     auto session = static_cast<Session*>(user);
     auto peer = session->Peer();

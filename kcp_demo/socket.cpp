@@ -2,10 +2,22 @@
 #include "common.h"
 #include "endpoint.h"
 
+#include <cerrno>
 #include <fcntl.h>
 #include <sys/socket.h>
+#include <unistd.h>
 
 #include <print>
+
+Socket::Socket() {
+}
+
+Socket::~Socket() {
+    if(m_fd >= 0) {
+        ::close(m_fd);
+        m_fd = -1;
+    }
+}
 
 bool Socket::Init(const Endpoint& endpoint) {
     m_fd = ::socket(AF_INET, SOCK_DGRAM, 0);
@@ -74,6 +86,8 @@ bool Socket::SetOptions() {
         std::println("[socket] fcntl(F_SETFL) failed: {}", errno);
         return false;
     }
+
+    return true;
 }
 
 bool Socket::Connect() {

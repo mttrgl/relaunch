@@ -7,20 +7,20 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 include(FetchContent)
 
-FetchContent_Declare(kcp_src
+FetchContent_Declare(kcp
     GIT_REPOSITORY https://github.com/skywind3000/kcp.git
     GIT_TAG master
     GIT_SHALLOW ON
 )
-FetchContent_GetProperties(kcp_src)
-if(NOT kcp_src_POPULATED)
-    FetchContent_Populate(kcp_src)
+FetchContent_GetProperties(kcp)
+if(NOT kcp_POPULATED)
+    FetchContent_Populate(kcp)
 endif()
 
 add_library(kcp STATIC
-    ${kcp_src_SOURCE_DIR}/ikcp.c
+    ${kcp_SOURCE_DIR}/ikcp.c
 )
-target_include_directories(kcp PUBLIC ${kcp_src_SOURCE_DIR})
+target_include_directories(kcp PUBLIC ${kcp_SOURCE_DIR})
 set_target_properties(kcp PROPERTIES C_STANDARD 11)
 
 # ============ echo_server ============
@@ -28,6 +28,7 @@ add_executable(echo_server
     server_main.cpp
     echo_server.cpp
     session.cpp
+    socket.cpp
 )
 target_link_libraries(echo_server PRIVATE kcp)
 
@@ -35,7 +36,7 @@ target_link_libraries(echo_server PRIVATE kcp)
 add_executable(echo_client
     client_main.cpp
     echo_client.cpp
-    connection.cpp
     session.cpp
+    socket.cpp
 )
 target_link_libraries(echo_client PRIVATE kcp)
