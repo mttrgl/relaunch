@@ -1,6 +1,4 @@
 #include "socket.h"
-#include "common.h"
-#include "endpoint.h"
 
 #include <cerrno>
 #include <fcntl.h>
@@ -31,16 +29,8 @@ bool Socket::Init(const Endpoint& endpoint) {
 }
 
 bool Socket::Bind() {
-    sockaddr_in listen_addr{};
-    listen_addr.sin_family = AF_INET;
-    listen_addr.sin_port = htons(m_endpoint.port);
-    auto ret = ::inet_pton(AF_INET, m_endpoint.ip.c_str(), &listen_addr.sin_addr);
-    if(ret <= 0) {
-        std::println("[socket] inet_pton failed: {}", errno);
-        return false;
-    }
-
-    ret = ::bind(m_fd, (sockaddr*)&listen_addr, sizeof(listen_addr));
+    auto ln = m_endpoint.SockaddrIn();
+    auto ret = ::bind(m_fd, (sockaddr*)&ln, sizeof(ln));
     if(ret < 0) {
         std::println("[socket] bind failed: {}", errno);
         return false;
@@ -91,7 +81,8 @@ bool Socket::SetOptions() {
 }
 
 bool Socket::Connect() {
-    auto ret = ::connect(m_fd, (sockaddr*)&m_peer, sizeof(m_peer));
+    auto remote = m_endpoint.SockaddrIn();
+    auto ret = ::connect(m_fd, (sockaddr*)&remote, sizeof(remote));
     if(ret < 0) {
         std::println("[socket] connect failed: {}", errno);
         return false;

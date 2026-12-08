@@ -1,5 +1,8 @@
 #pragma once
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+
 #include <expected>
 #include <print>
 #include <ranges>
@@ -11,6 +14,14 @@ struct Endpoint {
 
     explicit operator std::string() const {
         return ip + ":" + std::to_string(port);
+    }
+
+    auto SockaddrIn() const -> sockaddr_in {
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(port);
+        ::inet_pton(AF_INET, ip.c_str(), &addr.sin_addr);
+        return addr;
     }
 };
 

@@ -3,17 +3,13 @@
 #include "ikcp.h"
 
 #include <arpa/inet.h>
-#include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/poll.h>
 #include <sys/socket.h>
-#include <unistd.h>
 
 #include <cerrno>
 #include <print>
-
-constexpr IUINT32 PollTimeoutMs = 10;
-constexpr IUINT32 UpdateIntervalMs = 10;
+#include <vector>
 
 PeerKey make_peer_key(const sockaddr_in& peer) {
     uint32_t ip = ntohl(peer.sin_addr.s_addr);
@@ -29,8 +25,14 @@ EchoServer::~EchoServer() {
 }
 
 bool EchoServer::Init() {
-    m_socket = std::make_unique<Socket>();
+    m_socket = std::make_shared<Socket>();
     if(!m_socket->Init(m_endpoint)) {
+        return false;
+    }
+    if(!m_socket->SetOptions()) {
+        return false;
+    }
+    if(!m_socket->Bind()) {
         return false;
     }
     return true;
@@ -72,39 +74,38 @@ bool EchoServer::PushEcho(EchoMessagePtr msg) {
 }
 
 auto EchoServer::EchoLoop() -> void {
-    using std::chrono::milliseconds;
-
     std::println("[echo_server] echoing...");
     while(m_echo_running.load(std::memory_order_relaxed)) {
         std::unique_lock lock(m_recv_queue_lock);
         m_recv_queue_cv.wait(lock, [this]() {
-            return !m_recv_queue.empty();
+            return !m_recv_queue.empty() || !m_echo_running.load(std::memory_order_relaxed);
         });
 
-        for(;;) {
-            if(m_recv_queue.empty()) {
-                break;
-            }
+        if(!m_echo_running.load(std::memory_order_relaxed)) {
+            break;
+        }
 
-            auto msg = EchoMessagePtr{};
-            {
-                std::lock_guard lock(m_recv_queue_lock);
-                msg = std::move(m_recv_queue.front());
-                m_recv_queue.pop();
-            }
+        std::vector<EchoMessagePtr> batch;
+        while(!m_recv_queue.empty()) {
+            batch.push_back(std::move(m_recv_queue.front()));
+            m_recv_queue.pop();
+        }
+        lock.unlock();
 
+        for(auto& msg : batch) {
             std::println("[echo_server] receive echo: {}", msg->data);
             auto session = GetSession(msg->session_id);
             if(session == nullptr) {
                 continue;
             }
-            session->Send(msg->data.c_str(), msg->data.size());
+            session->Send(msg->data.c_str(), static_cast<int>(msg->data.size()));
         }
     }
 }
 
 void EchoServer::NetLoop() {
-    auto echo_buf = std::array<char, 2048>{};
+    auto raw_buf = std::array<char, RecvBufSize>{};
+    auto recv_buf = std::array<char, RecvBufSize>{};
     auto pfd = pollfd{m_socket->Fd(), POLLIN, 0};
 
     while(m_net_running.load(std::memory_order_relaxed)) {
@@ -122,26 +123,36 @@ void EchoServer::NetLoop() {
             while(true) {
                 sockaddr_in peer{};
                 socklen_t peer_len = sizeof(peer);
-                auto n = ::recvfrom(m_socket->Fd(), echo_buf.data(), echo_buf.size(), 0, (sockaddr*)&peer, &peer_len);
+                auto n = ::recvfrom(m_socket->Fd(), raw_buf.data(), raw_buf.size(), 0, (sockaddr*)&peer, &peer_len);
                 if(n < 0) {
                     if(errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
-                        continue;
+                        break;
                     }
                     std::println("[echo_server] recvfrom failed: {}", errno);
                     break;
                 }
                 if(n == 0) {
-                    std::println("[echo_server] recvfrom 0 bytes");
                     continue;
                 }
 
-                auto conv = ikcp_getconv(static_cast<void*>(echo_buf.data()));
+                auto conv = ikcp_getconv(static_cast<void*>(raw_buf.data()));
                 auto session = GetSession(conv);
                 if(session == nullptr) {
                     session = CreateSession(conv, peer);
                 }
                 if(session != nullptr) {
-                    session->Input(echo_buf.data(), static_cast<long>(n));
+                    session->Input(raw_buf.data(), static_cast<size_t>(n));
+
+                    while(true) {
+                        auto recv_n = session->Recv(recv_buf.data(), recv_buf.size());
+                        if(recv_n <= 0) {
+                            break;
+                        }
+                        auto msg = std::make_unique<EchoMessage<IUINT32>>();
+                        msg->session_id = conv;
+                        msg->data.assign(recv_buf.data(), static_cast<size_t>(recv_n));
+                        PushEcho(std::move(msg));
+                    }
                 }
             }
         }
@@ -151,25 +162,34 @@ void EchoServer::NetLoop() {
     }
 }
 
-auto EchoServer::CreateSession(IUINT32 conv, const sockaddr_in& peer) -> std::shared_ptr<Session> {
+auto EchoServer::CreateSession(IUINT32 conv, const sockaddr_in& peer) -> ServerSessionPtr {
     auto key = make_peer_key(peer);
-    auto it = m_peer_conv_map.find(key);
-    if(it != m_peer_conv_map.end()) {
-        return nullptr;
-    }
-    m_peer_conv_map.emplace(key, conv);
-
-    auto session = std::make_shared<Session>();
-    if(!session->Init(m_socket, conv)) {
-        return nullptr;
+    {
+        std::lock_guard lock(m_peer_conv_lock);
+        auto it = m_peer_conv_map.find(key);
+        if(it != m_peer_conv_map.end()) {
+            return nullptr;
+        }
+        m_peer_conv_map.emplace(key, conv);
     }
 
-    std::unique_lock lock(m_sessions_lock);
-    m_sessions.emplace(conv, session);
+    auto session = std::make_shared<ServerSession>();
+    if(!session->Init(m_socket, conv, peer)) {
+        {
+            std::lock_guard lock(m_peer_conv_lock);
+            m_peer_conv_map.erase(key);
+        }
+        return nullptr;
+    }
+
+    {
+        std::unique_lock lock(m_sessions_lock);
+        m_sessions.emplace(conv, session);
+    }
     return session;
 }
 
-auto EchoServer::GetSession(IUINT32 conv) -> std::shared_ptr<Session> {
+auto EchoServer::GetSession(IUINT32 conv) -> ServerSessionPtr {
     std::shared_lock lock(m_sessions_lock);
     auto it = m_sessions.find(conv);
     if(it != m_sessions.end()) {
@@ -186,12 +206,25 @@ auto EchoServer::UpdateSessions(IUINT32 now_ms) -> void {
 }
 
 auto EchoServer::CleanupTimeout(IUINT32 now_ms) -> void {
-    std::unique_lock lock(m_sessions_lock);
-    std::erase_if(m_sessions, [this, now_ms](const auto& kv) {
-        if(!kv.second->Timeout(now_ms)) {
-            return false;
+    std::vector<std::pair<IUINT32, PeerKey>> removed;
+    {
+        std::unique_lock lock(m_sessions_lock);
+        std::erase_if(m_sessions, [&](const auto& kv) {
+            if(!kv.second->Timeout(now_ms)) {
+                return false;
+            }
+
+            auto peer = kv.second->Peer();
+            removed.emplace_back(kv.first, make_peer_key(peer));
+            std::println("[echo_server] session {} timeout, removed. total: {}", kv.first, m_sessions.size() - 1);
+            return true;
+        });
+    }
+
+    if(!removed.empty()) {
+        std::lock_guard lock(m_peer_conv_lock);
+        for(auto& [conv, key] : removed) {
+            m_peer_conv_map.erase(key);
         }
-        std::println("[echo_server] session{} timeout, removed. total: {}", kv.first, m_sessions.size() - 1);
-        return true;
-    });
+    }
 }

@@ -4,7 +4,8 @@
 
 #include <chrono>
 #include <csignal>
-#include <system_error>
+
+constexpr IUINT32 PollTimeoutMs = 10;
 
 static auto ignore_signals() -> bool {
     struct sigaction sa{};
@@ -28,14 +29,4 @@ static auto wait_signals() {
         int sig{0};
         ret = sigwait(&wait, &sig);
     } while(ret != SIGINT && ret != SIGTERM);
-}
-
-static auto kcp_now_ms() -> IUINT32 {
-    using std::chrono::duration;
-    using std::chrono::duration_cast;
-    using std::chrono::milliseconds;
-    using std::chrono::steady_clock;
-
-    auto now = duration_cast<milliseconds>(steady_clock::now().time_since_epoch());
-    return static_cast<IUINT32>(now.count());
 }

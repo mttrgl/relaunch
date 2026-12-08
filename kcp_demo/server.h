@@ -4,18 +4,20 @@
 #include "ikcp.h"
 #include "message.h"
 #include "session.h"
+#include "socket.h"
 
 #include <atomic>
 #include <condition_variable>
 #include <flat_map>
+#include <memory>
 #include <mutex>
 #include <queue>
 #include <shared_mutex>
-#include <string>
 #include <thread>
 
 using PeerKey = uint64_t;
-using EchoMessagePtr = std::unique_ptr<EchoMessage<IUINT32>>; // kcp conv
+using EchoMessagePtr = std::unique_ptr<EchoMessage<IUINT32>>;
+using ServerSocketPtr = SocketPtr<ServerTag>;
 
 class EchoServer {
 public:
@@ -35,34 +37,33 @@ private:
     void EchoLoop();
     void NetLoop();
 
-    auto CreateSession(IUINT32 conv, const sockaddr_in& peer) -> std::shared_ptr<Session>;
-    auto GetSession(IUINT32 conv) -> std::shared_ptr<Session>;
+    auto CreateSession(IUINT32 conv, const sockaddr_in& peer) -> ServerSessionPtr;
+    auto GetSession(IUINT32 conv) -> ServerSessionPtr;
 
     void UpdateSessions(IUINT32 now_ms);
     void CleanupTimeout(IUINT32 now_ms);
 
 private:
     using ECHO_QUEUE = std::queue<EchoMessagePtr>;
-    using SESSION_MAP = std::flat_map<IUINT32, SessionPtr>;
+    using SESSION_MAP = std::flat_map<IUINT32, ServerSessionPtr>;
     using PEER_CONV_MAP = std::flat_map<PeerKey, IUINT32>;
+
+    static constexpr size_t RecvBufSize = 2048;
 
     std::once_flag m_start_once;
 
     Endpoint m_endpoint;
-    SocketPtr m_socket;
+    ServerSocketPtr m_socket;
 
     std::shared_mutex m_sessions_lock;
     SESSION_MAP m_sessions;
 
+    std::mutex m_peer_conv_lock;
     PEER_CONV_MAP m_peer_conv_map;
 
     std::mutex m_recv_queue_lock;
     std::condition_variable m_recv_queue_cv;
     ECHO_QUEUE m_recv_queue;
-
-    std::mutex m_send_queue_lock;
-    std::condition_variable m_send_queue_cv;
-    ECHO_QUEUE m_send_queue;
 
     std::atomic<bool> m_echo_running{false};
     std::jthread m_echo_thread;

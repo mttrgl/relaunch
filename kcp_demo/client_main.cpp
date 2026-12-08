@@ -1,6 +1,5 @@
 #include "common.h"
 #include "echo_client.h"
-#include "endpoint.h"
 
 #include <print>
 
