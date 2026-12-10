@@ -10,6 +10,7 @@
 #include <print>
 #include <string>
 #include <string_view>
+#include <utility>
 
 int main(int argc, char* argv[]) {
   utils::ignore_signals();
@@ -24,7 +25,7 @@ int main(int argc, char* argv[]) {
     return -1;
   }
 
-  int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  auto fd = ::socket(AF_INET, SOCK_STREAM, 0);
   if(fd < 0) {
     std::println(stderr, "socket: {}", std::strerror(errno));
     return -1;
@@ -48,11 +49,11 @@ int main(int argc, char* argv[]) {
     constexpr size_t BufferSize = 4096;
     std::array<char, BufferSize> recv_buffer;
 
-    auto total = line.size();
-    auto sent = size_t{0};
+    auto total = static_cast<ssize_t>(line.size());
+    auto sent = ssize_t{0};
     auto send_failed = false;
     do {
-      auto ret = ::send(fd, line.data() + sent, total - sent, 0);
+      auto ret = ::send(fd, line.data() + sent, static_cast<size_t>(total - sent), 0);
       if(ret < 0) {
         std::println(stderr, "send: {}", std::strerror(errno));
         send_failed = true;
@@ -66,7 +67,7 @@ int main(int argc, char* argv[]) {
 
     auto n = ::recv(fd, recv_buffer.data(), recv_buffer.size(), 0);
     if(n > 0) {
-      std::println("[echo] {}", std::string_view{recv_buffer.data(), static_cast<size_t>(n)});
+      std::println("[echo] {}", std::string_view{recv_buffer.data(), static_cast<std::size_t>(n)});
     } else if(n == 0) {
       std::println("[server closed]");
       break;

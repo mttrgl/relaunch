@@ -1,6 +1,6 @@
 
 BasedOnStyle: LLVM
-ColumnLimit: 120
+ColumnLimit: 200
 
 PointerAlignment: Left
 ReferenceAlignment: Left
