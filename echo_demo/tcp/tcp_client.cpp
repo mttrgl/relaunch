@@ -5,15 +5,26 @@
 
 #include <array>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <iostream>
 #include <print>
+#include <ranges>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
+
+namespace {
+
+void connect_check();
+
+}
 
 int main(int argc, char* argv[]) {
   utils::ignore_signals();
+
+  connect_check();
 
   if(argc < 3) {
     std::println(stderr, "usage: {} <host> <port>", argv[0]);
@@ -79,3 +90,58 @@ int main(int argc, char* argv[]) {
 
   return 0;
 }
+
+namespace {
+
+void connect_check() {
+  std::println("[TCP Client] connect_check single socket");
+  {
+    auto sockfd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if(sockfd < 0) {
+      std::println(stderr, "socket: {}", std::strerror(errno));
+      return;
+    }
+    utils::fd_guard guard(sockfd);
+
+    sockaddr_in addr;
+    if(!utils::parse_addr("127.0.0.1", "8080", addr)) {
+      return;
+    }
+
+    for(auto i : std::views::iota(0) | std::views::take(10)) {
+      auto ret = ::connect(sockfd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
+      if(ret < 0) {
+        std::println(stderr, "connect: {}", std::strerror(errno));
+        std::this_thread::sleep_for(std::chrono::seconds(3));
+        continue;
+      }
+      std::println("[TCP Client] connected to {}:{}", addr.sin_addr.s_addr, addr.sin_port);
+      return;
+    }
+  }
+
+  {
+    std::println("[TCP Client] connect_check for each socket");
+    for(auto i : std::views::iota(0) | std::views::take(10)) {
+      auto sockfd = ::socket(AF_INET, SOCK_STREAM, 0);
+      if(sockfd < 0) {
+        std::println(stderr, "socket: {}", std::strerror(errno));
+        continue;
+      }
+      utils::fd_guard guard(sockfd);
+
+      sockaddr_in addr;
+      if(!utils::parse_addr("127.0.0.1", "8080", addr)) {
+        continue;
+      }
+      auto ret = ::connect(sockfd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
+      if(ret < 0) {
+        std::println(stderr, "connect: {}", std::strerror(errno));
+        std::this_thread::sleep_for(std::chrono::seconds(3));
+      }
+      std::println("[TCP Client] connected to {}:{}", addr.sin_addr.s_addr, addr.sin_port);
+    }
+  }
+}
+
+} // namespace
